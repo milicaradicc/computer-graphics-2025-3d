@@ -1,3 +1,5 @@
 ﻿  main.cpp
-C:\Users\Lenovo\Downloads\RG_V7_Resenje\V7\main.cpp(290,63): warning C4244: '=': conversion from 'double' to 'float', possible loss of data
+C:\Users\Lenovo\Downloads\RG_V7_Resenje\V7\main.cpp(497,24): warning C4267: 'initializing': conversion from 'size_t' to 'int', possible loss of data
+C:\Users\Lenovo\Downloads\RG_V7_Resenje\V7\main.cpp(512,63): warning C4244: '=': conversion from 'double' to 'float', possible loss of data
+Sablon\x64\Debug\Globals.obj : warning LNK4042: object specified more than once; extras ignored
   Sablon.vcxproj -> C:\Users\Lenovo\Downloads\RG_V7_Resenje\V7\x64\Debug\Sablon.exe

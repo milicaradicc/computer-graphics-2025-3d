@@ -10,7 +10,7 @@ uniform bool uHasTexture;
 uniform bool uIsCircle;
 uniform sampler2D uDiffMap1;
 uniform vec3 uViewPos;
-uniform bool uIsPassenger; // NOVO: za posebno osvetljenje putnika
+uniform bool uIsPassenger; 
 
 void main() {
     if (uIsCircle) {
@@ -20,7 +20,7 @@ void main() {
 
     vec4 baseColor = uHasTexture ? texture(uDiffMap1, TexCoords) : uColor;
 
-    // --- OSVETLJENJE ---
+    // Osvetljenje
     
     // Za putnike: jednostavnije, svetlije osvetljenje
     if (uIsPassenger) {
@@ -53,7 +53,7 @@ void main() {
     vec3 norm = normalize(Normal);
     vec3 viewDir = normalize(uViewPos - FragPos);
     
-    // === SVETLO 1: Plafon ===
+    // Plafon
     vec3 light1Dir = normalize(lightPos1 - FragPos);
     float distance1 = length(lightPos1 - FragPos);
     float attenuation1 = 1.0 / (1.0 + 0.09 * distance1 + 0.032 * distance1 * distance1);
@@ -65,7 +65,7 @@ void main() {
     float spec1 = pow(max(dot(viewDir, reflectDir1), 0.0), 32.0);
     vec3 specular1 = 0.3 * spec1 * lightColor1 * attenuation1;
     
-    // === SVETLO 2: Instrument tabla ===
+    // Instrument tabla
     vec3 light2Dir = normalize(lightPos2 - FragPos);
     float distance2 = length(lightPos2 - FragPos);
     float attenuation2 = 1.0 / (1.0 + 0.14 * distance2 + 0.07 * distance2 * distance2);
@@ -77,7 +77,7 @@ void main() {
     float spec2 = pow(max(dot(viewDir, reflectDir2), 0.0), 16.0);
     vec3 specular2 = 0.2 * spec2 * lightColor2 * attenuation2;
     
-    // === SVETLO 3: Sunce ===
+    // Sunce
     float diffSun = max(dot(norm, -sunDir), 0.0);
     vec3 diffuseSun = 0.4 * diffSun * sunColor;
     
@@ -85,10 +85,8 @@ void main() {
     float specSun = pow(max(dot(viewDir, reflectDirSun), 0.0), 8.0);
     vec3 specularSun = 0.15 * specSun * sunColor;
     
-    // === AMBIENT ===
     vec3 ambient = 0.25 * vec3(0.9, 0.95, 1.0);
     
-    // === KOMBINOVANJE ===
     vec3 lighting = ambient 
                   + diffuse1 + specular1 
                   + diffuse2 + specular2 

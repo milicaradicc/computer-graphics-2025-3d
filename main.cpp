@@ -2,20 +2,24 @@
 #include <vector>
 #include <deque>
 #include <string>
+#include <map>
 #include <GL/glew.h>
 #include <GLFW/glfw3.h>
 #include <glm/glm.hpp>
 #include <glm/gtc/type_ptr.hpp>
 #include <glm/gtc/matrix_transform.hpp>
-
+#include <chrono>
+#include <thread>
+#include "stb_image.h"
 #include "shader.hpp"
 #include "model.hpp"
+#include "Passenger.h"
 
-// Globalne promenljive za stanja (Zahtev projekta)
+const int TARGET_FPS = 75;
+const double TARGET_FRAME_TIME = 1.0 / TARGET_FPS;
+const int TOTAL_STATIONS = 10;
 bool depthEnabled = true;
 bool cullingEnabled = false;
-
-// Logika za putnike i vrata
 std::vector<Model*> passengerModels;
 std::deque<int> passengersInBus;
 bool isDoorOccupied = false;
@@ -23,77 +27,18 @@ Model* steeringWheelModel;
 Model* controllerModel;
 unsigned int steeringWheelTextureID;
 unsigned int controllerTextureID;
-// Na početku fajla, dodaj globalne promenljive za teksture
 unsigned int busTextureID;
 unsigned int floorTextureID;
-
-// Kontrola promenljive
-bool controllerInBus = false;
-bool controllerActive = false;
-glm::vec3 controllerPos = glm::vec3(0.0f);
-
-enum PassengerState { WALKING_TO_DOOR, WALKING_TO_SEATS, FROM_SEATS_TO_DOOR, EXITING_BUS };
-
-struct Passenger {
-    glm::vec3 pos;
-    bool entering;
-    bool active = true;
-    PassengerState state;
-    float walkSpeed = 2.5f;
-    float totalTime = 0.0f;
-    int modelIndex;
-    bool isController = false;
-
-    Passenger(glm::vec3 p, bool ent, int mIdx, bool ctrl = false)
-        : pos(p), entering(ent), modelIndex(mIdx), isController(ctrl) {
-        state = ent ? WALKING_TO_DOOR : FROM_SEATS_TO_DOOR;
-        totalTime = (float)(rand() % 100) / 10.0f;
-    }
-
-    void update(float dt) {
-        totalTime += dt;
-        if (entering) {
-            if (state == WALKING_TO_DOOR) {
-                pos.x -= walkSpeed * dt;
-                if (pos.x < 0.5f) {
-                    pos.x = 0.5f;
-                    state = WALKING_TO_SEATS;
-                }
-            }
-            else if (state == WALKING_TO_SEATS) {
-                pos.z += walkSpeed * dt;
-                if (pos.z > 4.0f) {
-                    active = false;
-                    if (isController) {
-                        controllerInBus = true;
-                        controllerActive = false;
-                    }
-                }
-            }
-        }
-        else {
-            if (state == FROM_SEATS_TO_DOOR) {
-                pos.z -= walkSpeed * dt;
-                if (pos.z < -0.5f) {
-                    pos.z = -0.5f;
-                    state = EXITING_BUS;
-                }
-            }
-            else if (state == EXITING_BUS) {
-                pos.x += walkSpeed * dt;
-                if (pos.x > 3.0f) {
-                    active = false;
-                    if (isController) {
-                        controllerInBus = false;
-                        controllerActive = false;
-                    }
-                }
-            }
-        }
-    }
-};
-
-// Globalne promenljive za bus i kameru
+unsigned int screenTextureID;
+unsigned int inspectorTextureID;
+unsigned int doorOpenedTextureID;
+unsigned int doorClosedTextureID;
+unsigned int passengerCounterTextures[100]; 
+unsigned int busIconTextureID; 
+std::map<char, unsigned int> letterTextures;
+unsigned int digitTextures[10];
+unsigned int textShaderID;
+unsigned int VAOtext;
 float doorOpenFactor = 0.0f;
 bool doorOpening = false;
 float roadOffset = 0.0f;
@@ -102,19 +47,38 @@ float fov = 45.0f;
 int currentStation = 0;
 bool atStation = false;
 float stopTimer = 0.0f;
+float travelTimer = 0.0f;
 const float STATION_DISTANCE = 50.0f;
-
+const float TIME_BETWEEN_STATIONS = 8.0f;
+const float TIME_AT_STATION = 10.0f;
 glm::vec3 cameraPos = glm::vec3(-0.7f, 0.6f, -0.5f);
 glm::vec3 cameraFront = glm::vec3(0.0f, -0.1f, -1.0f);
 glm::vec3 cameraUp = glm::vec3(0.0f, 1.0f, 0.0f);
-
 bool firstMouse = true;
 float yaw = -90.0f, pitch = 0.0f;
 float lastX = 500.0f, lastY = 500.0f;
-
+bool controllerInBus = false;
+bool controllerActive = false;
+glm::vec3 controllerPos = glm::vec3(0.0f);
+int totalFines = 0;
 std::vector<Passenger> passengers;
 
-// --- CALLBACKS ---
+// Funkcija za učitavanje texture za text
+void preprocessTexture(unsigned int& texture, const char* filepath) {
+    glGenTextures(1, &texture);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+
+    int width, height, channels;
+    unsigned char* data = stbi_load(filepath, &width, &height, &channels, 4);
+    if (data) {
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, data);
+        stbi_image_free(data);
+    }
+}
 
 void mouseCallback(GLFWwindow* window, double xposIn, double yposIn) {
     float xpos = (float)xposIn; float ypos = (float)yposIn;
@@ -135,7 +99,7 @@ void mouseCallback(GLFWwindow* window, double xposIn, double yposIn) {
 }
 
 void mouseButtonCallback(GLFWwindow* window, int button, int action, int mods) {
-    // Dozvoli interakciju samo ako kontrola nije aktivna
+    // interakcija samo ako kontrola nije aktivna
     if (action == GLFW_PRESS && atStation && doorOpenFactor > 0.8f && !isDoorOccupied && !controllerActive) {
         if (button == GLFW_MOUSE_BUTTON_LEFT) {
             int mIdx = rand() % 15;
@@ -161,15 +125,12 @@ void keyCallback(GLFWwindow* window, int key, int scancode, int action, int mods
             cullingEnabled = !cullingEnabled;
             if (cullingEnabled) glEnable(GL_CULL_FACE); else glDisable(GL_CULL_FACE);
         }
-        // Taster K za pozivanje kontrole
         if (key == GLFW_KEY_K && atStation && doorOpenFactor > 0.8f && !isDoorOccupied && !controllerInBus && !controllerActive) {
             controllerActive = true;
             passengers.push_back(Passenger(glm::vec3(2.5f, -0.1f, -0.5f), true, -1, true));
         }
     }
 }
-
-// --- RENDERING FUNKCIJE ---
 
 void drawNumber(Shader& shader, int num, glm::mat4 basePos) {
     shader.setBool("uIsCircle", false);
@@ -192,7 +153,216 @@ void drawNumber(Shader& shader, int num, glm::mat4 basePos) {
     if (segs[n][6]) drawSeg(0.0f, -0.25f, 0.3f, s);
 }
 
+void drawPassengerCount(Shader& shader, int count, glm::mat4 dashTop) {
+    // Pozicija brojača - gornji desni ugao ekrana, UGRAĐEN U EKRAN
+    shader.setBool("uHasTexture", false);
+    shader.setBool("uIsCircle", false);
+
+    glm::mat4 counterBasePos = dashTop;
+    counterBasePos = glm::translate(counterBasePos, glm::vec3(0.18f, 0.08f, 0.051f)); 
+
+    int tens = (count / 10) % 10;
+    int ones = count % 10;
+
+    float digitScale = 0.05f;  
+
+    glm::mat4 tensPos = glm::translate(counterBasePos, glm::vec3(-0.41f, 0.04f, 0.01f));
+    tensPos = glm::scale(tensPos, glm::vec3(digitScale, digitScale, 0.01f));
+    drawNumber(shader, tens, tensPos);
+
+    glm::mat4 onesPos = glm::translate(counterBasePos, glm::vec3(-0.39f, 0.04f, 0.01f));
+    onesPos = glm::scale(onesPos, glm::vec3(digitScale, digitScale, 0.01f));
+    drawNumber(shader, ones, onesPos);
+}
+
+void drawFinesCount(Shader& shader, int fines, glm::mat4 dashTop) {
+    shader.setBool("uHasTexture", false);
+    shader.setBool("uIsCircle", false);
+
+    glm::mat4 finesBasePos = dashTop;
+    finesBasePos = glm::translate(finesBasePos, glm::vec3(0.18f, -0.02f, 0.051f)); 
+
+    int hundreds = (fines / 100) % 10;
+    int tens = (fines / 10) % 10;
+    int ones = fines % 10;
+
+    float digitScale = 0.05f;
+
+    glm::mat4 hundredsPos = glm::translate(finesBasePos, glm::vec3(-0.41f, 0.1f, 0.01f));
+    hundredsPos = glm::scale(hundredsPos, glm::vec3(digitScale, digitScale, 0.01f));
+    drawNumber(shader, hundreds, hundredsPos);
+
+    glm::mat4 tensPos = glm::translate(finesBasePos, glm::vec3(-0.39f, 0.1f, 0.01f));
+    tensPos = glm::scale(tensPos, glm::vec3(digitScale, digitScale, 0.01f));
+    drawNumber(shader, tens, tensPos);
+
+    glm::mat4 onesPos = glm::translate(finesBasePos, glm::vec3(-0.37f, 0.1f, 0.01f));
+    onesPos = glm::scale(onesPos, glm::vec3(digitScale, digitScale, 0.01f));
+    drawNumber(shader, ones, onesPos);
+}
+
+void drawStationMap(Shader& shader, glm::mat4 dashTop, int currentStation, float progressToNext) {
+    shader.setBool("uHasTexture", false);
+    shader.setBool("uIsCircle", false);
+
+    // Centralna pozicija mape - centar ekrana
+    glm::mat4 mapBasePos = dashTop;
+    mapBasePos = glm::translate(mapBasePos, glm::vec3(-0.05f, 0.0f, 0.052f));
+
+    float stationSpacing = 0.30f / (TOTAL_STATIONS - 1); 
+    float stationRadius = 0.012f; 
+
+    std::vector<glm::vec2> stationPositions;
+    for (int i = 0; i < TOTAL_STATIONS; i++) {
+        float xOffset = -0.15f + i * stationSpacing;
+        // vertikalno odstupanje za nepravilan oblik (sinusoidalni + random)
+        float yOffset = sin(i * 0.8f) * 0.03f + cos(i * 1.2f) * 0.02f;
+        stationPositions.push_back(glm::vec2(xOffset, yOffset));
+    }
+
+	// crvene zakrivljene linije koje povezuju stanice
+    shader.setBool("uHasTexture", false);
+    shader.setBool("uIsCircle", false);
+    shader.setVec4("uColor", glm::vec4(0.8f, 0.0f, 0.0f, 1.0f)); 
+
+    for (int i = 0; i < TOTAL_STATIONS; i++) {
+        int nextIndex = (i + 1) % TOTAL_STATIONS; 
+
+        glm::vec2 start = stationPositions[i];
+        glm::vec2 end = stationPositions[nextIndex];
+
+        // zakrivljeni segment između dve stanice pomoću malih pravougaonika
+        int segments = 15; // broj malih segmenata za glatku krivu
+        for (int j = 0; j < segments; j++) {
+            float t1 = (float)j / segments;
+            float t2 = (float)(j + 1) / segments;
+
+            // kvadratna Bezier kriva za zakrivljenje
+            glm::vec2 control = (start + end) * 0.5f;
+            control.y += sin((float)i * 2.0f) * 0.02f; // Zakrivljenje
+
+            auto bezier = [](glm::vec2 p0, glm::vec2 p1, glm::vec2 p2, float t) {
+                float u = 1.0f - t;
+                return u * u * p0 + 2.0f * u * t * p1 + t * t * p2;
+                };
+
+            glm::vec2 pos1 = bezier(start, control, end, t1);
+            glm::vec2 pos2 = bezier(start, control, end, t2);
+
+            // Vektor između dve tačke
+            glm::vec2 dir = pos2 - pos1;
+            float length = glm::length(dir);
+            float angle = atan2(dir.y, dir.x);
+
+            glm::vec2 midpoint = (pos1 + pos2) * 0.5f;
+
+            glm::mat4 segment = mapBasePos;
+            segment = glm::translate(segment, glm::vec3(midpoint.x, midpoint.y, 0.01f));
+            segment = glm::rotate(segment, angle, glm::vec3(0, 0, 1));
+            segment = glm::scale(segment, glm::vec3(length, 0.004f, 0.001f));
+
+            shader.setMat4("uM", segment);
+            glDrawArrays(GL_TRIANGLES, 0, 36);
+        }
+    }
+
+    // stanice
+    shader.setBool("uHasTexture", false);
+    shader.setBool("uIsCircle", true);
+    shader.setVec4("uColor", glm::vec4(0.8f, 0.0f, 0.0f, 1.0f)); 
+
+    for (int i = 0; i < TOTAL_STATIONS; i++) {
+        glm::vec2 stationPos = stationPositions[i];
+        glm::mat4 stationDot = mapBasePos;
+        stationDot = glm::translate(stationDot, glm::vec3(stationPos.x, stationPos.y, 0.01f));
+        stationDot = glm::scale(stationDot, glm::vec3(stationRadius, stationRadius, 0.001f));
+
+        shader.setMat4("uM", stationDot);
+        glDrawArrays(GL_TRIANGLES, 0, 36);
+    }
+
+    // brojevi
+    shader.setBool("uHasTexture", false);
+    shader.setBool("uIsCircle", false);
+
+    for (int i = 0; i < TOTAL_STATIONS; i++) {
+        glm::vec2 stationPos = stationPositions[i];
+        int stationNumber = i % 10; 
+
+        glm::mat4 numberPos = mapBasePos;
+        numberPos = glm::translate(numberPos, glm::vec3(stationPos.x, stationPos.y + 0.025f, 0.01f));
+        numberPos = glm::scale(numberPos, glm::vec3(0.015f, 0.015f, 0.001f));
+
+        drawNumber(shader, stationNumber, numberPos);
+    }
+
+    // autobus
+    int nextStationIndex = (currentStation + 1) % TOTAL_STATIONS;
+    glm::vec2 currentStationPos = stationPositions[currentStation];
+    glm::vec2 nextStationPos = stationPositions[nextStationIndex];
+
+    // interpoliraj poziciju busa po Bezier krivoj
+    glm::vec2 control = (currentStationPos + nextStationPos) * 0.5f;
+    control.y += sin((float)currentStation * 2.0f) * 0.02f;
+
+    auto bezier = [](glm::vec2 p0, glm::vec2 p1, glm::vec2 p2, float t) {
+        float u = 1.0f - t;
+        return u * u * p0 + 2.0f * u * t * p1 + t * t * p2;
+        };
+
+    glm::vec2 busPos = bezier(currentStationPos, control, nextStationPos, progressToNext);
+
+    // izračunaj ugao rotacije autobusa na osnovu pravca kretanja
+    float busAngle = 0.0f;
+    if (progressToNext < 0.99f) {
+        float delta = 0.01f;
+        glm::vec2 nextBusPos = bezier(currentStationPos, control, nextStationPos,
+            glm::min(progressToNext + delta, 1.0f));
+        glm::vec2 direction = nextBusPos - busPos;
+        busAngle = atan2(direction.y, direction.x);
+    }
+
+    shader.setBool("uHasTexture", true);
+    shader.setBool("uIsCircle", false);
+
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, busIconTextureID);
+    glUniform1i(glGetUniformLocation(shader.ID, "uDiffMap1"), 0);
+
+    glm::mat4 busDot = mapBasePos;
+    busDot = glm::translate(busDot, glm::vec3(busPos.x, busPos.y, 0.011f));
+    busDot = glm::rotate(busDot, busAngle, glm::vec3(0, 0, 1)); 
+    busDot = glm::scale(busDot, glm::vec3(0.035f, 0.035f, 0.001f)); 
+
+    shader.setMat4("uM", busDot);
+    shader.setVec4("uColor", glm::vec4(1.0f)); 
+    glDrawArrays(GL_TRIANGLES, 0, 36);
+
+    glBindTexture(GL_TEXTURE_2D, 0);
+    shader.setBool("uHasTexture", false);
+}
+
+void drawText(const std::string& text, float startX, float startY, float scale,
+    unsigned int rectShader, unsigned int VAOrect) {
+    float x = startX;
+    for (char c : text) {
+        if (letterTextures.find(c) == letterTextures.end()) continue;
+        glUseProgram(rectShader);
+        glUniform1f(glGetUniformLocation(rectShader, "uX"), x);
+        glUniform1f(glGetUniformLocation(rectShader, "uY"), startY);
+        glUniform1f(glGetUniformLocation(rectShader, "uS"), scale);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, letterTextures[c]);
+        glUniform1i(glGetUniformLocation(rectShader, "uTex"), 0);
+        glBindVertexArray(VAOrect);
+        glDrawArrays(GL_TRIANGLE_FAN, 0, 4);
+        x += scale * 1.2f;
+    }
+}
+
 void drawStation(Shader& shader, int stationIndex, float nextPos, float offset) {
+    if (stationIndex >= TOTAL_STATIONS) return;
+
     float z = -(nextPos - offset) - 2.0f;
     if (z > -60.0f && z < 10.0f) {
         shader.setBool("uIsCircle", false);
@@ -204,7 +374,7 @@ void drawStation(Shader& shader, int stationIndex, float nextPos, float offset) 
         shader.setMat4("uM", glm::scale(signCenter, glm::vec3(0.9f, 0.9f, 0.05f)));
         shader.setVec4("uColor", glm::vec4(0.9f, 0.0f, 0.0f, 1.0f));
         glDrawArrays(GL_TRIANGLES, 0, 36);
-        drawNumber(shader, (stationIndex + 1) % 10, signCenter);
+        drawNumber(shader, stationIndex % 10, signCenter);
     }
 }
 
@@ -221,7 +391,7 @@ void drawRoad(Shader& shader, float offset) {
     }
 }
 
-void drawBus(Shader& shader, float openFactor) {
+void drawBus(Shader& shader, float openFactor, float progressToNextStation) {
     shader.setBool("uIsCircle", false);
     shader.setBool("uHasTexture", true);
 
@@ -234,7 +404,6 @@ void drawBus(Shader& shader, float openFactor) {
     shader.setVec4("uColor", glm::vec4(1.0f));
     glDrawArrays(GL_TRIANGLES, 0, 36);
 
-    // Prebaci na bus teksturu za ostale delove
     glBindTexture(GL_TEXTURE_2D, busTextureID);
 
     // Krov sa teksturom
@@ -268,7 +437,6 @@ void drawBus(Shader& shader, float openFactor) {
     shader.setVec4("uColor", glm::vec4(0.6, 0.3, 0.3, 1));
     glDrawArrays(GL_TRIANGLES, 0, 36);
 
-    // Isključi teksturu za kontrolnu tablu
     shader.setBool("uHasTexture", false);
 
     glm::mat4 dashBasePos = glm::translate(glm::mat4(1.0f), glm::vec3(0, 0.1f, -1.85f));
@@ -277,7 +445,61 @@ void drawBus(Shader& shader, float openFactor) {
     shader.setVec4("uColor", glm::vec4(0.1f, 0.1f, 0.12f, 1.0f));
     glDrawArrays(GL_TRIANGLES, 0, 36);
 
-    // --- VOLAN ---
+	// ekran sa teksturom, ugrađen u kontrolnu tablu
+    shader.setBool("uHasTexture", true);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, screenTextureID);
+    glUniform1i(glGetUniformLocation(shader.ID, "uDiffMap1"), 0);
+
+    glm::mat4 screenM = dashTop;
+    screenM = glm::translate(screenM, glm::vec3(0.0f, 0.0f, 0.05f)); 
+    screenM = glm::scale(screenM, glm::vec3(0.5f, 0.28f, 0.02f));    
+    shader.setMat4("uM", screenM);
+    shader.setVec4("uColor", glm::vec4(1.0f));
+    glDrawArrays(GL_TRIANGLES, 0, 36);
+
+	// status vrata sa teksturom, ugrađen u kontrolnu tablu
+    if (doorOpenFactor > 0.5f) {
+        glBindTexture(GL_TEXTURE_2D, doorOpenedTextureID);
+    }
+    else {
+        glBindTexture(GL_TEXTURE_2D, doorClosedTextureID);
+    }
+    glUniform1i(glGetUniformLocation(shader.ID, "uDiffMap1"), 0);
+
+    glm::mat4 doorStatusM = dashTop;
+    doorStatusM = glm::translate(doorStatusM, glm::vec3(-0.20f, -0.09f, 0.065f)); // Donji levi ugao
+    doorStatusM = glm::rotate(doorStatusM, glm::radians(180.0f), glm::vec3(0, 0, 1));
+    doorStatusM = glm::scale(doorStatusM, glm::vec3(0.10f, 0.10f, 0.001f));
+    shader.setMat4("uM", doorStatusM);
+    shader.setVec4("uColor", glm::vec4(1.0f));
+    glDrawArrays(GL_TRIANGLES, 0, 36);
+
+    // inspektor
+    if (controllerInBus) {
+        glBindTexture(GL_TEXTURE_2D, inspectorTextureID);
+        glUniform1i(glGetUniformLocation(shader.ID, "uDiffMap1"), 0);
+
+        glm::mat4 inspectorM = dashTop;
+        inspectorM = glm::translate(inspectorM, glm::vec3(0.20f, -0.09f, 0.065f));
+        inspectorM = glm::rotate(inspectorM, glm::radians(180.0f), glm::vec3(0, 0, 1));
+        inspectorM = glm::scale(inspectorM, glm::vec3(0.10f, 0.10f, 0.001f));
+        shader.setMat4("uM", inspectorM);
+        shader.setVec4("uColor", glm::vec4(1.0f));
+        glDrawArrays(GL_TRIANGLES, 0, 36);
+    }
+
+    glBindTexture(GL_TEXTURE_2D, 0);
+    shader.setBool("uHasTexture", false);
+
+    drawStationMap(shader, dashTop, currentStation, progressToNextStation);
+
+    int passengerCount = passengersInBus.size();
+    drawPassengerCount(shader, passengerCount, dashTop);
+
+    drawFinesCount(shader, totalFines, dashTop);
+
+    // volan
     shader.setBool("uHasTexture", true);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, steeringWheelTextureID);
@@ -312,6 +534,8 @@ int main(void) {
     glCullFace(GL_BACK);
 
     Shader mainShader("basic.vert", "basic.frag");
+    Shader textShader("text.vert", "text.frag");
+    textShaderID = textShader.ID;
 
     steeringWheelModel = new Model("C:/Users/Lenovo/Downloads/models/wheel/model_mesh.obj");
     steeringWheelTextureID = TextureFromFile("model_texture.jpg", "C:/Users/Lenovo/Downloads/models/wheel");
@@ -321,13 +545,60 @@ int main(void) {
 
     busTextureID = TextureFromFile("metal_texture.jpeg", "C:/Users/Lenovo/Downloads/models");
     floorTextureID = TextureFromFile("floor_texture.jpeg", "C:/Users/Lenovo/Downloads/models");
+    screenTextureID = TextureFromFile("background.png", "res");
+    inspectorTextureID = TextureFromFile("inspector.png", "res");
+    doorOpenedTextureID = TextureFromFile("opened.png", "res");
+    doorClosedTextureID = TextureFromFile("closed.png", "res");
+    busIconTextureID = TextureFromFile("bus.png", "res");
 
     for (int i = 1; i <= 15; i++) {
         std::string path = "C:/Users/Lenovo/Downloads/models/person" + std::to_string(i) + "/model_mesh.obj";
         passengerModels.push_back(new Model(path));
     }
 
-    // ISPRAVLJENI VERTEKSI
+    for (int i = 0; i < 10; i++) {
+        std::string filepath = "res/" + std::to_string(i) + ".png";
+        preprocessTexture(digitTextures[i], filepath.c_str());
+        letterTextures['0' + i] = digitTextures[i];
+    }
+
+    for (char c = 'A'; c <= 'Z'; c++) {
+        std::string filepath = "res/";
+        filepath += c;
+        filepath += ".png";
+        unsigned tex;
+        preprocessTexture(tex, filepath.c_str());
+        letterTextures[c] = tex;
+    }
+
+    {
+        unsigned texColon;
+        preprocessTexture(texColon, "res/colon.png");
+        letterTextures[':'] = texColon;
+    }
+    {
+        unsigned texSpace;
+        preprocessTexture(texSpace, "res/space.png");
+        letterTextures[' '] = texSpace;
+    }
+
+    float textVerts[] = {
+        0.0f, 0.0f,  0.0f, 1.0f,
+        1.0f, 0.0f,  1.0f, 1.0f,
+        1.0f, 1.0f,  1.0f, 0.0f,
+        0.0f, 1.0f,  0.0f, 0.0f
+    };
+    unsigned int VBOtext;
+    glGenVertexArrays(1, &VAOtext);
+    glGenBuffers(1, &VBOtext);
+    glBindVertexArray(VAOtext);
+    glBindBuffer(GL_ARRAY_BUFFER, VBOtext);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(textVerts), textVerts, GL_STATIC_DRAW);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void*)0);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void*)(2 * sizeof(float)));
+    glEnableVertexAttribArray(1);
+
     float vertices[] = {
         // Pozicija            // Normala           // Tekstura
         // Back
@@ -386,31 +657,77 @@ int main(void) {
     glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, 8 * sizeof(float), (void*)(6 * sizeof(float))); glEnableVertexAttribArray(2);
 
     float lastTime = 0.0f;
+    auto frameStartTime = std::chrono::high_resolution_clock::now();
 
     while (!glfwWindowShouldClose(window)) {
+        auto frameEndTime = std::chrono::high_resolution_clock::now();
+        std::chrono::duration<double> frameDuration = frameEndTime - frameStartTime;
+
+        if (frameDuration.count() < TARGET_FRAME_TIME) {
+            auto sleepDuration = std::chrono::duration<double>(TARGET_FRAME_TIME - frameDuration.count());
+            std::this_thread::sleep_for(sleepDuration);
+        }
+
+        frameStartTime = std::chrono::high_resolution_clock::now();
+
         float dt = (float)glfwGetTime() - lastTime; lastTime = (float)glfwGetTime();
 
         if (glfwGetKey(window, GLFW_KEY_UP) == GLFW_PRESS) fov = glm::max(fov - 30.0f * dt, 15.0f);
         if (glfwGetKey(window, GLFW_KEY_DOWN) == GLFW_PRESS) fov = glm::min(fov + 30.0f * dt, 45.0f);
 
-        float nextPos = (currentStation + 1) * STATION_DISTANCE;
-        if (!atStation && roadOffset >= nextPos) {
-            atStation = true;
-            doorOpening = true;
-            stopTimer = 15.0f;
+        float progressToNextStation = 0.0f;
 
-            // Kontrola automatski izlazi na sledećoj stanici
-            if (controllerInBus) {
-                controllerActive = true;
-                passengers.push_back(Passenger(glm::vec3(0.5f, -0.1f, 1.5f), false, -1, true));
+        if (atStation) {
+            // Na stanici - čekamo
+            stopTimer -= dt;
+            progressToNextStation = 1.0f; // Na stanici smo, dakle 100% progresa
+
+            if (stopTimer <= 0) {
+                atStation = false;
+                doorOpening = false;
+                travelTimer = 0.0f;
+                currentStation++;
+
+                if (currentStation >= TOTAL_STATIONS) {
+                    currentStation = 0; // Reset na prvu stanicu (kružna ruta)
+                    roadOffset = 0.0f;
+                }
+            }
+        }
+        else {
+            // Putujemo ka sledećoj stanici
+            travelTimer += dt;
+
+            // Izračunaj progress (0.0 do 1.0) na osnovu vremena
+            progressToNextStation = glm::min(travelTimer / TIME_BETWEEN_STATIONS, 1.0f);
+
+            // Interpoliraj offset između trenutne i sledeće stanice
+            float currentStationOffset = currentStation * STATION_DISTANCE;
+            float nextStationOffset = (currentStation + 1) * STATION_DISTANCE;
+            roadOffset = currentStationOffset + (nextStationOffset - currentStationOffset) * progressToNextStation;
+
+            // Kad stignemo na stanicu
+            if (progressToNextStation >= 1.0f) {
+                atStation = true;
+                doorOpening = true;
+                stopTimer = TIME_AT_STATION;
+                roadOffset = nextStationOffset;  
+
+                if (controllerInBus) {
+                    controllerActive = true;
+                    passengers.push_back(Passenger(glm::vec3(0.5f, -0.1f, 1.5f), false, -1, true));
+
+                    // kazne
+                    int passengersWithoutController = (int)passengersInBus.size();
+                    if (passengersWithoutController > 0) {
+                        int finesThisStation = rand() % (passengersWithoutController + 1); // 0 do broja putnika
+                        totalFines += finesThisStation;
+                    }
+                }
             }
         }
 
-        if (atStation) {
-            stopTimer -= dt;
-            if (stopTimer <= 0) { atStation = false; doorOpening = false; currentStation++; }
-        }
-        else { roadOffset += speed * dt; }
+        float nextPos = (currentStation + 1) * STATION_DISTANCE;
         doorOpenFactor = doorOpening ? glm::min(doorOpenFactor + 1.2f * dt, 1.0f) : glm::max(doorOpenFactor - 1.2f * dt, 0.0f);
 
         bool anyoneInDoorZone = false;
@@ -435,7 +752,7 @@ int main(void) {
         glBindVertexArray(VAO);
         drawRoad(mainShader, roadOffset);
         drawStation(mainShader, currentStation, nextPos, roadOffset);
-        drawBus(mainShader, doorOpenFactor);
+        drawBus(mainShader, doorOpenFactor, progressToNextStation);
 
         mainShader.setBool("uHasTexture", true);
         mainShader.setBool("uIsPassenger", true);
